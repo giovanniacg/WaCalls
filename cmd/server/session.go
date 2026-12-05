@@ -55,7 +55,7 @@ func newSession(mgr *SessionManager, id, name, webhookURL, webhookSecret string,
 func (s *Session) createCall(callID string) *call.CallManager {
 	cm := call.NewCallManager(wa.NewSocket(s.client), s.log)
 	s.wireCall(cm, callID)
-	s.reg.add(callID, &activeCall{cm: cm, rec: newCallRecorder(callID)})
+	s.reg.add(callID, &activeCall{cm: cm, rec: newCallRecorder(s.id + "_" + callID)})
 	return cm
 }
 
@@ -170,7 +170,9 @@ func (s *Session) handleEvent(rawEvt any) {
 	case *events.CallOffer:
 		s.onIncomingOffer(ctx, evt)
 	case *events.CallAccept:
-		if ac, ok := s.callForEvent(evt.From, evt.Data); ok {
+		ac, ok := s.callForEvent(evt.From, evt.Data)
+		s.log.Info("call accept event", "from", evt.From.String(), "call_id", evt.CallID, "found", ok)
+		if ok {
 			ac.cm.HandleCallAccept(ctx, wrapCall(evt.From, evt.Data), evt.From)
 		}
 	case *events.CallTransport:

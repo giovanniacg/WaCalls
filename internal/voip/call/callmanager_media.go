@@ -1,10 +1,12 @@
 package call
 
 import (
+	"os"
 	"time"
 	"wacalls/internal/voip/core"
 	"wacalls/internal/voip/media"
 	"wacalls/internal/voip/transport"
+	"wacalls/internal/voip/wanode"
 )
 
 func (m *CallManager) initCodec() {
@@ -110,6 +112,12 @@ func (m *CallManager) onRelayData(data []byte) {
 	if transport.IsStunPacket(data) {
 		return
 	}
+	if rtpDebug && len(data) >= 12 {
+		m.log.Info("rtp-in", "pt", data[1]&0x7f, "m", data[1]>>7, "seq", uint16(data[2])<<8|uint16(data[3]),
+			"ts", uint32(data[4])<<24|uint32(data[5])<<16|uint32(data[6])<<8|uint32(data[7]),
+			"ssrc", uint32(data[8])<<24|uint32(data[9])<<16|uint32(data[10])<<8|uint32(data[11]),
+			"len", len(data), "x", (data[0]>>4)&1, "cc", data[0]&0xf, "self", m.selfSsrc)
+	}
 	if !transport.IsRtpPacket(data) {
 		return
 	}
@@ -133,6 +141,7 @@ func (m *CallManager) onRelayData(data []byte) {
 	}
 	if !m.actualPeerSet {
 		m.actualPeerSet = true
+		m.matchPeerDeviceBySsrcLocked(ssrc)
 		if !containsSsrc(m.peerSsrcs, ssrc) {
 			m.peerSsrcs = []uint32{ssrc}
 			m.relay.SetSubscriptionSsrc(ssrc)
@@ -143,12 +152,18 @@ func (m *CallManager) onRelayData(data []byte) {
 	codec := m.codec
 	m.mu.Unlock()
 
+	if rtpDebug {
+		m.log.Info("rtp-auth", "seq", uint16(data[2])<<8|uint16(data[3]), "ok", srtp.AuthOK(data))
+	}
 	pkt, err := srtp.Unprotect(data)
 	if err != nil {
 		m.log.Debug("srtp unprotect error", "err", err)
 		return
 	}
 	if len(pkt.Payload) == 0 {
+		return
+	}
+	if m.isDuplicate(ssrc, pkt.Header.SequenceNumber) {
 		return
 	}
 	pcm, err := codec.Decode(pkt.Payload)
@@ -159,4 +174,53 @@ func (m *CallManager) onRelayData(data []byte) {
 	if m.OnPeerAudio != nil {
 		m.OnPeerAudio(pcm)
 	}
+}
+
+// isDuplicate (Cora) diz se o pacote (ssrc, seq) já foi decodificado.
+func (m *CallManager) isDuplicate(ssrc uint32, seq uint16) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if ssrc != m.seenSSRC {
+		m.seenSSRC = ssrc
+		m.seenN = 0
+	}
+	n := min(m.seenN, len(m.seenSeq))
+	for i := 0; i < n; i++ {
+		if m.seenSeq[i] == seq {
+			return true
+		}
+	}
+	m.seenSeq[m.seenN%len(m.seenSeq)] = seq
+	m.seenN++
+	return false
+}
+
+var rtpDebug = os.Getenv("WACALLS_DEBUG_RTP") == "1"
+
+// matchPeerDeviceBySsrcLocked (Cora): o SSRC do outro lado é derivado do JID do
+// aparelho dele. Quando quem atende é um aparelho vinculado (":2", não o
+// celular ":0") e o "accept" não chega a quem ligou, a chave de recepção sai
+// errada e o áudio vira lixo. Aqui descobrimos o aparelho pelo SSRC e
+// refazemos a chave.
+func (m *CallManager) matchPeerDeviceBySsrcLocked(ssrc uint32) {
+	call := m.currentCall
+	if call == nil || call.RelayData == nil || m.acceptedByJid != "" {
+		return
+	}
+	ourBase := wanode.CleanJID(m.ownCredJid())
+	for _, p := range call.RelayData.ParticipantJids {
+		if wanode.CleanJID(p) == ourBase {
+			continue
+		}
+		dev := ensureDeviceJid(p)
+		if media.GenerateSecureSsrc(call.CallID, dev, 0) == ssrc {
+			m.log.Info("peer device matched by ssrc", "device", dev, "ssrc", ssrc)
+			m.acceptedByJid = dev
+			if call.EncryptionKey != nil {
+				m.initSrtpKeysLocked()
+			}
+			return
+		}
+	}
+	m.log.Warn("peer ssrc matches no participant device", "ssrc", ssrc)
 }

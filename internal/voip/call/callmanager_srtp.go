@@ -41,7 +41,7 @@ func (m *CallManager) initSrtpKeysLocked() {
 		return
 	}
 	m.srtpSession = sess
-	m.log.Debug("srtp per-jid keys set", "send", ourDeviceJid, "recv", peerDeviceJid)
+	m.log.Info("srtp per-jid keys set", "send", ourDeviceJid, "recv", peerDeviceJid, "accepted_by", m.acceptedByJid, "peer", call.PeerJid, "participants", participants)
 }
 
 func (m *CallManager) reinitSrtpLocked(peerKey []byte, peerJid types.JID) {
@@ -62,6 +62,6 @@ func (m *CallManager) reinitSrtpLocked(peerKey []byte, peerJid types.JID) {
 	}
 	if sess, err := media.NewSrtpSession(sendKM, recvKM, core.SRTPSendAuthTagLen, core.SRTPRecvAuthTagLen); err == nil {
 		m.srtpSession = sess
-		m.log.Debug("srtp re-initialized with peer call key")
+		m.log.Info("srtp re-initialized with peer call key", "recv", peerJid.String())
 	}
 }

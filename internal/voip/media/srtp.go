@@ -213,3 +213,16 @@ func aesCtrXor(key, iv, src, dst []byte) error {
 	cipher.NewCTR(block, iv).XORKeyStream(dst, src)
 	return nil
 }
+
+// AuthOK (Cora, diagnóstico) confere a etiqueta de autenticação do pacote
+// recebido: falso quase sempre quer dizer chave de recepção errada.
+func (s *SrtpSession) AuthOK(data []byte) bool {
+	c := s.recvCtx
+	if len(data) < 12+c.authTagLen {
+		return false
+	}
+	body := data[:len(data)-c.authTagLen]
+	tag := data[len(data)-c.authTagLen:]
+	exp := c.computeAuthTag(body, c.roc, c.authTagLen)
+	return hmac.Equal(tag, exp)
+}

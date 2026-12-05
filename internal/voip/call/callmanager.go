@@ -36,6 +36,12 @@ type CallManager struct {
 	acceptedByJid         string
 	debeEnabled           bool
 
+	// Cora: o mesmo pacote chega por vários relays; guarda os últimos
+	// números de sequência para decodificar cada um uma vez só.
+	seenSeq  [128]uint16
+	seenN    int
+	seenSSRC uint32
+
 	encodeBuf    []float32
 	encodeBufPos int
 

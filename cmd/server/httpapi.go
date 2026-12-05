@@ -23,8 +23,7 @@ func (s *server) routes() http.Handler {
 
 	mux.HandleFunc("GET /api/sessions", s.handleSessionList)
 	mux.HandleFunc("POST /api/sessions", s.handleSessionCreate)
-	mux.HandleFunc("DELETE /api/sessions/{sid}", s.handleSessionDelete)
-	mux.HandleFunc("POST /api/sessions/{sid}/logout", s.handleSessionLogout)
+	// Cora: sem rotas de apagar sessão e logout (regra: nunca desvincular).
 	mux.HandleFunc("POST /api/sessions/{sid}/pair", s.handleSessionPair)
 	mux.HandleFunc("POST /api/sessions/{sid}/calls", s.handleStartCall)
 	mux.HandleFunc("POST /api/sessions/{sid}/calls/{id}/webrtc", s.handleWebRTC)
@@ -34,6 +33,7 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("GET /api/sessions/{sid}/history", s.handleHistory)
 
 	mux.HandleFunc("GET /api/events", s.handleEvents)
+	s.coraRoutes(mux)
 
 	protected := withAPIKey(os.Getenv("WACALLS_API_KEY"), mux)
 	root := http.NewServeMux()

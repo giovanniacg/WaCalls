@@ -9,6 +9,7 @@ import (
 
 	"wacalls/internal/voip/call"
 	"wacalls/internal/voip/core"
+	"wacalls/internal/voip/media"
 	"wacalls/internal/voip/signaling"
 	"wacalls/internal/voip/wanode"
 	"wacalls/internal/wa"
@@ -54,7 +55,7 @@ func newSession(mgr *SessionManager, id, name, webhookURL, webhookSecret string,
 func (s *Session) createCall(callID string) *call.CallManager {
 	cm := call.NewCallManager(wa.NewSocket(s.client), s.log)
 	s.wireCall(cm, callID)
-	s.reg.add(callID, &activeCall{cm: cm})
+	s.reg.add(callID, &activeCall{cm: cm, rec: newCallRecorder(callID)})
 	return cm
 }
 
@@ -93,7 +94,15 @@ func (s *Session) wireCall(cm *call.CallManager, callID string) {
 	}
 	cm.OnPeerAudio = func(pcm16 []float32) {
 		ac, ok := s.reg.get(callID)
-		if !ok || ac.bridge == nil {
+		if !ok {
+			return
+		}
+		raw := media.PCMFloat32ToInt16LE(pcm16)
+		ac.rec.writeIn(raw)
+		if sk := s.reg.sinkOf(callID); sk != nil {
+			sk.push(raw)
+		}
+		if ac.bridge == nil {
 			return
 		}
 		_ = ac.bridge.WritePCM(pcm16)
@@ -253,6 +262,10 @@ func (s *Session) removeCall(callID string) {
 	if ac.bridge != nil {
 		ac.bridge.Close()
 	}
+	if ac.sink != nil {
+		ac.sink.cancel()
+	}
+	ac.rec.close()
 }
 
 func (s *Session) terminateCall(callID string, reason core.EndCallReason) {

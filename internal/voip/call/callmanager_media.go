@@ -142,6 +142,10 @@ func (m *CallManager) onRelayData(data []byte) {
 	if !m.actualPeerSet {
 		m.actualPeerSet = true
 		m.matchPeerDeviceBySsrcLocked(ssrc)
+		// Cora: quem liga não recebe o accept, então o keepalive de silêncio
+		// nunca começava e o servidor derrubava a chamada (reason=timeout)
+		// depois de ~30 s sem pacote nosso. Começa no primeiro pacote do outro lado.
+		m.startSilenceKeepaliveLocked()
 		if !containsSsrc(m.peerSsrcs, ssrc) {
 			m.peerSsrcs = []uint32{ssrc}
 			m.relay.SetSubscriptionSsrc(ssrc)

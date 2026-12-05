@@ -2,6 +2,7 @@ package call
 
 import (
 	"context"
+	"fmt"
 	"wacalls/internal/voip/core"
 	"wacalls/internal/voip/media"
 	"wacalls/internal/voip/signaling"
@@ -151,6 +152,7 @@ func (m *CallManager) HandleCallAccept(ctx context.Context, node *waBinary.Node,
 	}
 	_ = m.sock.SendNode(ctx, transport)
 	_ = m.sock.SendNode(ctx, signaling.BuildMuteV2Stanza(peerJid, callID, creator, 0))
+	m.sendRelayLatencyProbes(ctx, call, peerJid)
 	if acceptMsgID := wanode.AttrString(node.Attrs, "id"); acceptMsgID != "" {
 		ourJid := m.sock.OwnLID()
 		if ourJid.IsEmpty() {
@@ -272,6 +274,19 @@ func (m *CallManager) HandleCallTerminate(node *waBinary.Node) {
 			reason = core.EndCallReason(r)
 		}
 	}
+	// Cora: quem liga recebe terminate de todos os aparelhos do outro número.
+	// Os que não atenderam (celular, relógio, Mac) seguem tocando e mandam
+	// terminate reason=timeout ~45 s depois da oferta. Depois do accept, só o
+	// aparelho que atendeu encerra a chamada.
+	from := ""
+	if f, ok := node.Attrs["from"].(types.JID); ok {
+		from = f.String()
+	}
+	if call.IsInitiator() && m.acceptedByJid != "" && from != "" && from != m.acceptedByJid {
+		m.mu.Unlock()
+		m.log.Info("terminate from other device ignored", "call_id", call.CallID, "from", from, "accepted_by", m.acceptedByJid, "reason", string(reason))
+		return
+	}
 	m.log.Info("call terminated by peer", "call_id", call.CallID, "reason", string(reason))
 	_ = call.ApplyTransition(Transition{Type: TransitionTerminated, Reason: reason})
 	ended := call
@@ -282,4 +297,87 @@ func (m *CallManager) HandleCallTerminate(node *waBinary.Node) {
 		m.OnEnded(ended)
 	}
 	m.cleanupMedia()
+}
+
+// Cora: eleição de relay. O WhatsApp de verdade troca <relaylatency> entre quem
+// liga e quem atende (quem atende devolve cada sonda). Sem essa troca o
+// servidor encerra a chamada por timeout em ~45 s (ver meowcaller onRelayLatency).
+
+// HandleRelayLatency devolve as sondas de relaylatency recebidas numa chamada
+// que esta sessão atendeu.
+func (m *CallManager) HandleRelayLatency(ctx context.Context, node *waBinary.Node, from types.JID) {
+	m.mu.Lock()
+	call := m.currentCall
+	m.mu.Unlock()
+	if call == nil || call.IsInitiator() {
+		return
+	}
+	info := signaling.ExtractNodeInfo(node)
+	if info == nil || info.InnerNode == nil {
+		return
+	}
+	creator := wanode.MustJID(call.CallCreator)
+	n := 0
+	for _, te := range wanode.NodeChildren(info.InnerNode) {
+		if te.Tag != "te" {
+			continue
+		}
+		resp := waBinary.Node{
+			Tag:   "call",
+			Attrs: waBinary.Attrs{"to": from, "id": signaling.GenerateCallStanzaID()},
+			Content: []waBinary.Node{{
+				Tag:   "relaylatency",
+				Attrs: waBinary.Attrs{"call-id": call.CallID, "call-creator": creator},
+				Content: []waBinary.Node{{
+					Tag:     "te",
+					Attrs:   waBinary.Attrs{"latency": wanode.AttrString(te.Attrs, "latency"), "relay_name": wanode.AttrString(te.Attrs, "relay_name")},
+					Content: te.Content,
+				}},
+			}},
+		}
+		if err := m.sock.SendNode(ctx, resp); err != nil {
+			m.log.Warn("relaylatency echo failed", "err", err)
+			return
+		}
+		n++
+	}
+	m.log.Info("relaylatency echoed", "call_id", call.CallID, "to", from.String(), "probes", n)
+}
+
+// sendRelayLatencyProbes manda, de quem liga para o aparelho que atendeu, uma
+// sonda <relaylatency> por relay conhecido.
+func (m *CallManager) sendRelayLatencyProbes(ctx context.Context, call *CallInfo, to types.JID) {
+	if call == nil || call.RelayData == nil {
+		return
+	}
+	creator := wanode.MustJID(call.CallCreator)
+	seen := map[string]bool{}
+	n := 0
+	for _, ep := range call.RelayData.Endpoints {
+		if ep.RelayName == "" || seen[ep.RelayName] {
+			continue
+		}
+		seen[ep.RelayName] = true
+		lat := 30
+		if ep.C2RRtt != nil {
+			lat = *ep.C2RRtt
+		}
+		te := waBinary.Node{Tag: "te", Attrs: waBinary.Attrs{"latency": fmt.Sprintf("%d", 0x2000000+lat), "relay_name": ep.RelayName}}
+		if len(ep.AddressBytes) > 0 {
+			te.Content = ep.AddressBytes
+		}
+		node := waBinary.Node{
+			Tag:   "call",
+			Attrs: waBinary.Attrs{"to": to, "id": signaling.GenerateCallStanzaID()},
+			Content: []waBinary.Node{{
+				Tag:     "relaylatency",
+				Attrs:   waBinary.Attrs{"call-id": call.CallID, "call-creator": creator},
+				Content: []waBinary.Node{te},
+			}},
+		}
+		if err := m.sock.SendNode(ctx, node); err == nil {
+			n++
+		}
+	}
+	m.log.Info("relaylatency probes sent", "call_id", call.CallID, "to", to.String(), "probes", n)
 }

@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"log/slog"
 	"os"
 	"sync"
@@ -159,6 +161,9 @@ func (s *Session) rejectOffer(ctx context.Context, node *waBinary.Node, from typ
 
 func (s *Session) handleEvent(rawEvt any) {
 	ctx := context.Background()
+	if t := fmt.Sprintf("%T", rawEvt); strings.Contains(t, "Call") {
+		s.log.Info("call event", "type", t)
+	}
 	switch evt := rawEvt.(type) {
 	case *events.Connected:
 		if id := s.client.Store.ID; id != nil {
@@ -175,6 +180,13 @@ func (s *Session) handleEvent(rawEvt any) {
 		if ok {
 			ac.cm.HandleCallAccept(ctx, wrapCall(evt.From, evt.Data), evt.From)
 		}
+	case *events.CallRelayLatency:
+		s.log.Info("relaylatency event", "from", evt.From.String(), "call_id", evt.CallID)
+		if ac, ok := s.callForEvent(evt.From, evt.Data); ok {
+			ac.cm.HandleRelayLatency(ctx, wrapCall(evt.From, evt.Data), evt.From)
+		}
+	case *events.UnknownCallEvent:
+		s.log.Info("unknown call event", "node", fmt.Sprint(evt.Node))
 	case *events.CallTransport:
 		if ac, ok := s.callForEvent(evt.From, evt.Data); ok {
 			ac.cm.HandleCallTransport(ctx, wrapCall(evt.From, evt.Data), evt.From)

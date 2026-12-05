@@ -74,38 +74,27 @@ func BuildOfferStanza(ctx context.Context, sock core.VoipSocket, callID string, 
 }
 
 func BuildAcceptStanza(ctx context.Context, sock core.VoipSocket, callID string, callKey []byte, peerJid, callCreator types.JID, isVideo bool) (waBinary.Node, error) {
-	if err := sock.AssertSessions(ctx, []types.JID{callCreator}, true); err != nil {
-		return waBinary.Node{}, fmt.Errorf("assert creator session: %w", err)
-	}
-
-	nodes, includeDeviceIdentity, err := sock.CreateParticipantNodes(ctx, []types.JID{callCreator}, callKey, waBinary.Attrs{"count": "0"})
-	if err != nil {
-		return waBinary.Node{}, fmt.Errorf("encrypt accept: %w", err)
-	}
-
-	encNode := extractEncFromParticipant(nodes)
-	if encNode == nil {
-		return waBinary.Node{}, fmt.Errorf("no enc node produced for accept")
-	}
-
+	// Cora: formato do meowcaller/whatsapp-rust (accept sem <enc>, net medium=2,
+	// metadata, endereçado ao aparelho que mandou a oferta). O formato antigo
+	// (com <enc> e "to" sem aparelho) não chegava a quem ligou e a chamada caía
+	// por timeout em ~45 s.
+	_ = ctx
+	_ = sock
+	_ = callKey
 	acceptContent := []waBinary.Node{
 		{Tag: "audio", Attrs: waBinary.Attrs{"enc": "opus", "rate": "16000"}},
-		{Tag: "net", Attrs: waBinary.Attrs{"medium": "3"}},
-		*encNode,
-		{Tag: "encopt", Attrs: waBinary.Attrs{"keygen": "2"}},
-	}
-	if includeDeviceIdentity {
-		if di, ok := sock.AccountDeviceIdentityNode(); ok {
-			acceptContent = append(acceptContent, di)
-		}
 	}
 	if isVideo {
 		acceptContent = append(acceptContent, waBinary.Node{Tag: "video", Attrs: waBinary.Attrs{"enc": "vp8"}})
 	}
-
+	acceptContent = append(acceptContent,
+		waBinary.Node{Tag: "net", Attrs: waBinary.Attrs{"medium": "2"}},
+		waBinary.Node{Tag: "encopt", Attrs: waBinary.Attrs{"keygen": "2"}},
+		waBinary.Node{Tag: "metadata", Attrs: waBinary.Attrs{"peer_abtest_bucket_id_list": "125208,94276"}},
+	)
 	return waBinary.Node{
 		Tag:   "call",
-		Attrs: waBinary.Attrs{"to": wanode.MustJID(wanode.CleanJID(peerJid.String())), "id": GenerateCallStanzaID()},
+		Attrs: waBinary.Attrs{"to": peerJid, "id": GenerateCallStanzaID()},
 		Content: []waBinary.Node{{
 			Tag:     "accept",
 			Attrs:   waBinary.Attrs{"call-id": callID, "call-creator": callCreator},

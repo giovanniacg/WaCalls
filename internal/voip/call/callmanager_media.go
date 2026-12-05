@@ -152,6 +152,14 @@ func (m *CallManager) onRelayData(data []byte) {
 			go m.relay.ResendSubscriptions()
 		}
 	}
+	// Cora: o relay entrega fluxos de outros aparelhos da chamada (por exemplo
+	// outro aparelho vinculado do mesmo número). Decifrar um deles avança o ROC
+	// do contexto de recepção com o seq alheio e embaralha o áudio do aparelho
+	// que atendeu. Só passa o SSRC do aparelho que atendeu.
+	if !containsSsrc(m.peerSsrcs, ssrc) {
+		m.mu.Unlock()
+		return
+	}
 	srtp := m.srtpSession
 	codec := m.codec
 	m.mu.Unlock()

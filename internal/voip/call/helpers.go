@@ -5,6 +5,8 @@ import (
 	"wacalls/internal/voip/core"
 	"wacalls/internal/voip/wanode"
 
+	"go.mau.fi/whatsmeow/types"
+
 	waBinary "go.mau.fi/whatsmeow/binary"
 )
 
@@ -25,6 +27,16 @@ func ensureDeviceJid(jid string) string {
 		}
 	}
 	return strings.Replace(jid, "@", ":0@", 1)
+}
+
+// sameDevice reports whether jid is the same device as the stored JID
+// string. A missing device part means device 0 (the phone).
+func sameDevice(jid types.JID, stored string) bool {
+	other, err := types.ParseJID(stored)
+	if err != nil {
+		return false
+	}
+	return jid.User == other.User && jid.Server == other.Server && jid.Device == other.Device
 }
 
 func findOurDevice(participants []string, ourBase, fallback string) string {

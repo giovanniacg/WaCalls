@@ -5,6 +5,7 @@ import (
 	"wacalls/internal/voip/core"
 	"wacalls/internal/voip/media"
 	"wacalls/internal/voip/transport"
+	"wacalls/internal/voip/wanode"
 )
 
 func (m *CallManager) initCodec() {
@@ -133,6 +134,11 @@ func (m *CallManager) onRelayData(data []byte) {
 	}
 	if !m.actualPeerSet {
 		m.actualPeerSet = true
+		m.matchPeerDeviceBySsrcLocked(ssrc)
+		// If the caller never sees the accept, the silence keepalive never
+		// starts and the server drops the call (reason=timeout) after ~30 s
+		// without packets from us. Start it on the first packet from the peer.
+		m.startSilenceKeepaliveLocked()
 		if !containsSsrc(m.peerSsrcs, ssrc) {
 			m.peerSsrcs = []uint32{ssrc}
 			m.relay.SetSubscriptionSsrc(ssrc)
@@ -151,6 +157,9 @@ func (m *CallManager) onRelayData(data []byte) {
 	if len(pkt.Payload) == 0 {
 		return
 	}
+	if m.isDuplicate(ssrc, pkt.Header.SequenceNumber) {
+		return
+	}
 	pcm, err := codec.Decode(pkt.Payload)
 	if err != nil {
 		return
@@ -159,4 +168,51 @@ func (m *CallManager) onRelayData(data []byte) {
 	if m.OnPeerAudio != nil {
 		m.OnPeerAudio(pcm)
 	}
+}
+
+// isDuplicate reports whether packet (ssrc, seq) was already decoded.
+func (m *CallManager) isDuplicate(ssrc uint32, seq uint16) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if ssrc != m.seenSSRC {
+		m.seenSSRC = ssrc
+		m.seenN = 0
+	}
+	n := min(m.seenN, len(m.seenSeq))
+	for i := 0; i < n; i++ {
+		if m.seenSeq[i] == seq {
+			return true
+		}
+	}
+	m.seenSeq[m.seenN%len(m.seenSeq)] = seq
+	m.seenN++
+	return false
+}
+
+// matchPeerDeviceBySsrcLocked: the peer SSRC is derived from the JID of the
+// device that answered. When a linked device (":2", not the phone ":0")
+// answers and the caller derived the receive key from the wrong device,
+// incoming audio decodes as garbage. Find the device by SSRC and rebuild
+// the SRTP keys.
+func (m *CallManager) matchPeerDeviceBySsrcLocked(ssrc uint32) {
+	call := m.currentCall
+	if call == nil || call.RelayData == nil || m.acceptedByJid != "" {
+		return
+	}
+	ourBase := wanode.CleanJID(m.ownCredJid())
+	for _, p := range call.RelayData.ParticipantJids {
+		if wanode.CleanJID(p) == ourBase {
+			continue
+		}
+		dev := ensureDeviceJid(p)
+		if media.GenerateSecureSsrc(call.CallID, dev, 0) == ssrc {
+			m.log.Info("peer device matched by ssrc", "device", dev, "ssrc", ssrc)
+			m.acceptedByJid = dev
+			if call.EncryptionKey != nil {
+				m.initSrtpKeysLocked()
+			}
+			return
+		}
+	}
+	m.log.Warn("peer ssrc matches no participant device", "ssrc", ssrc)
 }

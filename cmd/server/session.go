@@ -164,6 +164,10 @@ func (s *Session) handleEvent(rawEvt any) {
 		if ac, ok := s.callForEvent(evt.From, evt.Data); ok {
 			ac.cm.HandleCallAccept(ctx, wrapCall(evt.From, evt.Data), evt.From)
 		}
+	case *events.CallRelayLatency:
+		if ac, ok := s.callForEvent(evt.From, evt.Data); ok {
+			ac.cm.HandleRelayLatency(ctx, wrapCall(evt.From, evt.Data), evt.From)
+		}
 	case *events.CallTransport:
 		if ac, ok := s.callForEvent(evt.From, evt.Data); ok {
 			ac.cm.HandleCallTransport(ctx, wrapCall(evt.From, evt.Data), evt.From)

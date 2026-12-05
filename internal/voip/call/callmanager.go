@@ -36,6 +36,12 @@ type CallManager struct {
 	acceptedByJid         string
 	debeEnabled           bool
 
+	// The same packet arrives through several relays; remember the last
+	// sequence numbers so each one is decoded only once.
+	seenSeq  [128]uint16
+	seenN    int
+	seenSSRC uint32
+
 	encodeBuf    []float32
 	encodeBufPos int
 
@@ -103,6 +109,7 @@ func (m *CallManager) StartCall(ctx context.Context, callID string, peerJid type
 	callKey := media.GenerateCallKey()
 	call.EncryptionKey = callKey
 	m.currentCall = call
+	m.resetPerCallStateLocked()
 	m.initialTransportSent = false
 	m.outgoingPreacceptSent = false
 
@@ -159,10 +166,7 @@ func (m *CallManager) AcceptCall(ctx context.Context, callID string) error {
 	m.mu.Unlock()
 
 	if key != nil {
-		acceptNode, err := signaling.BuildAcceptStanza(ctx, m.sock, callID, key, peer, creator, isVideo)
-		if err != nil {
-			m.log.Error("build accept failed", "err", err)
-		} else if err := m.sock.SendNode(ctx, acceptNode); err != nil {
+		if err := m.sock.SendNode(ctx, signaling.BuildAcceptStanza(callID, peer, creator, isVideo)); err != nil {
 			m.log.Error("accept send error", "err", err)
 		}
 	}
@@ -232,6 +236,14 @@ func (m *CallManager) EndCall(ctx context.Context, reason core.EndCallReason) er
 	}
 	m.cleanupMedia()
 	return nil
+}
+
+// resetPerCallStateLocked clears the state that identifies the peer device
+// of the previous call. Must hold m.mu.
+func (m *CallManager) resetPerCallStateLocked() {
+	m.acceptedByJid = ""
+	m.seenN = 0
+	m.seenSSRC = 0
 }
 
 func (m *CallManager) ownCredJid() string {

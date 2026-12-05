@@ -67,6 +67,7 @@ func (m *CallManager) HandleCallOffer(ctx context.Context, node *waBinary.Node, 
 		call.RelayData = rd
 	}
 	m.currentCall = call
+	m.resetPerCallStateLocked()
 	m.initialTransportSent = false
 
 	selfJid := m.sock.OwnLID()
@@ -128,6 +129,10 @@ func (m *CallManager) HandleCallAccept(ctx context.Context, node *waBinary.Node,
 	m.initSrtpKeysLocked()
 	hasConn := m.relay.HasConnection()
 	relayData := call.RelayData
+	var endpoints []core.RelayEndpoint
+	if relayData != nil {
+		endpoints = append(endpoints, relayData.Endpoints...)
+	}
 	m.mu.Unlock()
 
 	m.log.Info("remote accepted call", "call_id", call.CallID, "peer", peerJid.String(),
@@ -151,6 +156,7 @@ func (m *CallManager) HandleCallAccept(ctx context.Context, node *waBinary.Node,
 	}
 	_ = m.sock.SendNode(ctx, transport)
 	_ = m.sock.SendNode(ctx, signaling.BuildMuteV2Stanza(peerJid, callID, creator, 0))
+	m.sendRelayLatencyProbes(ctx, callID, creator, endpoints, peerJid)
 	if acceptMsgID := wanode.AttrString(node.Attrs, "id"); acceptMsgID != "" {
 		ourJid := m.sock.OwnLID()
 		if ourJid.IsEmpty() {
@@ -272,6 +278,16 @@ func (m *CallManager) HandleCallTerminate(node *waBinary.Node) {
 			reason = core.EndCallReason(r)
 		}
 	}
+	// The caller receives terminate from every device of the callee. Devices
+	// that did not answer keep ringing and send terminate reason=timeout
+	// ~45 s after the offer. After the accept, only the device that answered
+	// ends the call.
+	from, _ := node.Attrs["from"].(types.JID)
+	if call.IsInitiator() && m.acceptedByJid != "" && !from.IsEmpty() && !sameDevice(from, m.acceptedByJid) {
+		m.mu.Unlock()
+		m.log.Info("terminate from other device ignored", "call_id", call.CallID, "from", from.String(), "accepted_by", m.acceptedByJid, "reason", string(reason))
+		return
+	}
 	m.log.Info("call terminated by peer", "call_id", call.CallID, "reason", string(reason))
 	_ = call.ApplyTransition(Transition{Type: TransitionTerminated, Reason: reason})
 	ended := call
@@ -282,4 +298,64 @@ func (m *CallManager) HandleCallTerminate(node *waBinary.Node) {
 		m.OnEnded(ended)
 	}
 	m.cleanupMedia()
+}
+
+// Relay election. Official clients exchange <relaylatency> between caller and
+// callee (the callee echoes each probe). Without it the server ends the call
+// with reason=timeout after ~45 s (see meowcaller onRelayLatency).
+
+// HandleRelayLatency echoes the relaylatency probes received on a call this
+// session answered.
+func (m *CallManager) HandleRelayLatency(ctx context.Context, node *waBinary.Node, from types.JID) {
+	m.mu.Lock()
+	call := m.currentCall
+	m.mu.Unlock()
+	if call == nil || call.IsInitiator() {
+		return
+	}
+	info := signaling.ExtractNodeInfo(node)
+	if info == nil || info.InnerNode == nil {
+		return
+	}
+	creator := wanode.MustJID(call.CallCreator)
+	n := 0
+	for _, te := range wanode.NodeChildren(info.InnerNode) {
+		if te.Tag != "te" {
+			continue
+		}
+		echo := waBinary.Node{
+			Tag:     "te",
+			Attrs:   waBinary.Attrs{"latency": wanode.AttrString(te.Attrs, "latency"), "relay_name": wanode.AttrString(te.Attrs, "relay_name")},
+			Content: te.Content,
+		}
+		if err := m.sock.SendNode(ctx, signaling.BuildRelayLatencyEcho(from, call.CallID, creator, echo)); err != nil {
+			m.log.Warn("relaylatency echo failed", "err", err)
+			return
+		}
+		n++
+	}
+	m.log.Debug("relaylatency echoed", "call_id", call.CallID, "probes", n)
+}
+
+// sendRelayLatencyProbes sends, from the caller to the device that answered,
+// one <relaylatency> probe per known relay. endpoints must be a copy taken
+// under m.mu.
+func (m *CallManager) sendRelayLatencyProbes(ctx context.Context, callID string, creator types.JID, endpoints []core.RelayEndpoint, to types.JID) {
+	seen := map[string]bool{}
+	n := 0
+	for _, ep := range endpoints {
+		if ep.RelayName == "" || seen[ep.RelayName] {
+			continue
+		}
+		seen[ep.RelayName] = true
+		lat := 30 // ms; placeholder when the relay reports no c2r_rtt
+		if ep.C2RRtt != nil {
+			lat = *ep.C2RRtt
+		}
+		entry := signaling.RelayLatencyEntry{RelayName: ep.RelayName, Latency: lat, AddressBytes: ep.AddressBytes}
+		if err := m.sock.SendNode(ctx, signaling.BuildRelayLatencyStanza(to, callID, creator, entry)); err == nil {
+			n++
+		}
+	}
+	m.log.Debug("relaylatency probes sent", "call_id", callID, "probes", n)
 }

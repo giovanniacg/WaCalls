@@ -24,3 +24,20 @@ func TestOwnerActiveCall(t *testing.T) {
 		t.Fatalf("op-A's call ended, expected empty, got %q", got)
 	}
 }
+
+func TestMesmoCallIDEmDuasSessoes(t *testing.T) {
+	b := NewBroker()
+	b.upsertCall(CallRecord{SessionID: "liga", CallID: "c9", Status: StatusRinging})
+	b.upsertCall(CallRecord{SessionID: "toca", CallID: "c9", Status: StatusRinging})
+	if c, _ := b.getCall("c9"); c.SessionID != "liga" {
+		t.Fatalf("registro sobrescrito pela outra sessão: %s", c.SessionID)
+	}
+	b.endCallOf("toca", "c9", "cancelled")
+	if _, ok := b.getCall("c9"); !ok {
+		t.Fatal("a sessão que só tocou encerrou a chamada de quem ligou")
+	}
+	b.endCallOf("liga", "c9", "user_ended")
+	if _, ok := b.getCall("c9"); ok {
+		t.Fatal("dono não encerrou")
+	}
+}

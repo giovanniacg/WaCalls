@@ -118,6 +118,13 @@ func (b *Broker) emitSessionQR(sessionID, qr string) {
 
 func (b *Broker) upsertCall(r CallRecord) {
 	b.mu.Lock()
+	// Cora: o mesmo call_id aparece em duas sessões quando os dois números
+	// são nossos (uma liga, a outra toca). O registro fica com a primeira
+	// sessão; a outra não sobrescreve.
+	if old, ok := b.calls[r.CallID]; ok && old.SessionID != r.SessionID {
+		b.mu.Unlock()
+		return
+	}
 	cp := r
 	b.calls[r.CallID] = &cp
 	b.mu.Unlock()
@@ -165,6 +172,17 @@ func (b *Broker) ownerActiveCall(owner string) string {
 		}
 	}
 	return ""
+}
+
+// endCallOf encerra o registro só se ele for da sessão dada.
+func (b *Broker) endCallOf(sessionID, id, reason string) {
+	b.mu.RLock()
+	c, ok := b.calls[id]
+	dono := ok && c.SessionID == sessionID
+	b.mu.RUnlock()
+	if dono {
+		b.endCall(id, reason)
+	}
 }
 
 func (b *Broker) endCall(id, reason string) {

@@ -116,10 +116,15 @@ func (b *Broker) emitSessionQR(sessionID, qr string) {
 	b.publish(sessionID, map[string]any{"type": "session-qr", "sessionId": sessionID, "qr": qr})
 }
 
+// callKey indexes calls by session and call id. The same call_id shows up
+// in two sessions when both ends of a call are served here (one calls, the
+// other rings), and each session must keep its own record.
+func callKey(sessionID, callID string) string { return sessionID + "\x00" + callID }
+
 func (b *Broker) upsertCall(r CallRecord) {
 	b.mu.Lock()
 	cp := r
-	b.calls[r.CallID] = &cp
+	b.calls[callKey(r.SessionID, r.CallID)] = &cp
 	b.mu.Unlock()
 	b.broadcastCallList()
 	b.publish(r.SessionID, map[string]any{
@@ -128,10 +133,10 @@ func (b *Broker) upsertCall(r CallRecord) {
 	})
 }
 
-func (b *Broker) getCall(id string) (*CallRecord, bool) {
+func (b *Broker) getCall(sessionID, id string) (*CallRecord, bool) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
-	c, ok := b.calls[id]
+	c, ok := b.calls[callKey(sessionID, id)]
 	if !ok {
 		return nil, false
 	}
@@ -139,10 +144,10 @@ func (b *Broker) getCall(id string) (*CallRecord, bool) {
 	return &cp, true
 }
 
-func (b *Broker) setOwner(id, owner string) bool {
+func (b *Broker) setOwner(sessionID, id, owner string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	c, ok := b.calls[id]
+	c, ok := b.calls[callKey(sessionID, id)]
 	if !ok {
 		return false
 	}
@@ -153,23 +158,26 @@ func (b *Broker) setOwner(id, owner string) bool {
 	return true
 }
 
-func (b *Broker) ownerActiveCall(owner string) string {
+// ownerActiveCall returns the session and call id of the owner's active call,
+// or empty strings if there is none.
+func (b *Broker) ownerActiveCall(owner string) (sessionID, callID string) {
 	if owner == "" {
-		return ""
+		return "", ""
 	}
 	b.mu.RLock()
 	defer b.mu.RUnlock()
-	for id, c := range b.calls {
+	for _, c := range b.calls {
 		if c.Owner != nil && *c.Owner == owner && c.Status != StatusEnded {
-			return id
+			return c.SessionID, c.CallID
 		}
 	}
-	return ""
+	return "", ""
 }
 
-func (b *Broker) endCall(id, reason string) {
+func (b *Broker) endCall(sessionID, id, reason string) {
+	key := callKey(sessionID, id)
 	b.mu.Lock()
-	c, ok := b.calls[id]
+	c, ok := b.calls[key]
 	if !ok {
 		b.mu.Unlock()
 		return
@@ -179,10 +187,9 @@ func (b *Broker) endCall(id, reason string) {
 	c.EndedAt = &now
 	c.EndReason = reason
 	ended := *c
-	delete(b.calls, id)
+	delete(b.calls, key)
 	b.history = append(b.history, ended)
 	owner := c.Owner
-	sessionID := c.SessionID
 	b.mu.Unlock()
 
 	b.publish(sessionID, map[string]any{

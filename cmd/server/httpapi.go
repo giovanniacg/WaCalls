@@ -201,7 +201,7 @@ func (s *server) doStartCall(sess *Session, w http.ResponseWriter, r *http.Reque
 		return
 	}
 	owner := clientID(r)
-	if other := s.broker.ownerActiveCall(owner); other != "" {
+	if _, other := s.broker.ownerActiveCall(owner); other != "" {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "operator already on a call"})
 		return
 	}
@@ -272,11 +272,11 @@ func (s *server) doAccept(sess *Session, w http.ResponseWriter, r *http.Request)
 		return
 	}
 	owner := clientID(r)
-	if other := s.broker.ownerActiveCall(owner); other != "" && other != id {
+	if ownerSID, other := s.broker.ownerActiveCall(owner); other != "" && (ownerSID != sess.id || other != id) {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "operator already on a call"})
 		return
 	}
-	if !s.broker.setOwner(id, owner) {
+	if !s.broker.setOwner(sess.id, id, owner) {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "claimed by another client"})
 		return
 	}
@@ -294,7 +294,7 @@ func (s *server) doReject(sess *Session, w http.ResponseWriter, r *http.Request)
 		_ = ac.cm.RejectCall(r.Context(), id, core.EndCallReasonDeclined)
 	}
 	sess.removeCall(id)
-	s.broker.endCall(id, string(core.EndCallReasonDeclined))
+	s.broker.endCall(sess.id, id, string(core.EndCallReasonDeclined))
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
@@ -304,7 +304,7 @@ func (s *server) doEndCall(sess *Session, w http.ResponseWriter, r *http.Request
 		_ = ac.cm.EndCall(r.Context(), core.EndCallReasonUserEnded)
 	}
 	sess.removeCall(id)
-	s.broker.endCall(id, string(core.EndCallReasonUserEnded))
+	s.broker.endCall(sess.id, id, string(core.EndCallReasonUserEnded))
 	w.WriteHeader(http.StatusNoContent)
 }
 

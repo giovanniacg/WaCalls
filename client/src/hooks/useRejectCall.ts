@@ -9,5 +9,5 @@ export const useRejectCall = () =>
         await rejectCall(vars.sid, vars.callId);
       } catch {}
     },
-    onSettled: () => clearIncoming(),
+    onSettled: (_data, _err, vars) => clearIncoming(vars.sid, vars.callId),
   });

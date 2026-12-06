@@ -9,7 +9,7 @@ export const useStartCall = (sid: string, micId: string | null) =>
     mutationFn: async (vars: { phone: string; record: boolean }) => {
       const { call } = await startCall(sid, vars.phone, vars.record);
       const conn = await openCall(sid, call.callId, micId);
-      registerOwnConnection(call.callId, conn);
+      registerOwnConnection(sid, call.callId, conn);
       return call.callId;
     },
     onError: (e: Error) => {

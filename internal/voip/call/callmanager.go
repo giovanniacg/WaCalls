@@ -29,6 +29,8 @@ type CallManager struct {
 	selfSsrc      uint32
 	peerSsrcs     []uint32
 	actualPeerSet bool
+	// lastForeignSsrc is the last foreign SSRC logged as dropped.
+	lastForeignSsrc uint32
 
 	firstPacketSent       bool
 	initialTransportSent  bool

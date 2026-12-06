@@ -107,6 +107,28 @@ func (m *CallManager) HandleCallAccept(ctx context.Context, node *waBinary.Node,
 		return
 	}
 
+	// Incoming call this session did not answer: the accept came from another
+	// device of the same number (the phone, for example). Going on here would
+	// make this session join the media and send its own audio, which garbles
+	// what the caller receives. Leave the call without sending anything.
+	if !call.IsInitiator() {
+		m.mu.Lock()
+		if call.StateData.State != core.CallStateIncomingRinging {
+			m.mu.Unlock()
+			return
+		}
+		m.log.Info("call answered on another device", "call_id", call.CallID, "from", peerJid.String())
+		_ = call.ApplyTransition(Transition{Type: TransitionTerminated, Reason: core.EndCallReasonCancelled})
+		ended := call
+		m.emitState()
+		m.mu.Unlock()
+		if m.OnEnded != nil {
+			m.OnEnded(ended)
+		}
+		m.cleanupMedia()
+		return
+	}
+
 	if signaling.NeedsDecryption(info.Tag) {
 		if peerKey, err := signaling.DecryptCallKeyInNode(ctx, m.sock, info.InnerNode, peerJid); err == nil && peerKey != nil {
 			m.mu.Lock()

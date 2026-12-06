@@ -5,7 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { attachMeter } from "@/lib/audio-meter";
-import { useCalls } from "@/stores/calls";
+import { callKey, useCalls } from "@/stores/calls";
 import { useDevices } from "@/stores/devices";
 import { useEndCall } from "@/hooks/useEndCall";
 import { formatCallDuration } from "@/utils/format";
@@ -31,7 +31,7 @@ const Meter = ({ label, db }: { label: string; db: number }) => {
 };
 
 export const CallCard = ({ call }: { call: CallSummary }) => {
-  const conn = useCalls((s) => s.ownConnections.get(call.callId));
+  const conn = useCalls((s) => s.ownConnections.get(callKey(call.sessionId, call.callId)));
   const outDeviceId = useDevices((s) => s.outId);
   const endCall = useEndCall();
   const [, force] = useState(0);

@@ -145,6 +145,18 @@ func (m *CallManager) onRelayData(data []byte) {
 			go m.relay.ResendSubscriptions()
 		}
 	}
+	// The relay forwards streams from other devices in the call (for example
+	// another linked device of the same number). Decrypting one of them moves
+	// the receive context ROC with a foreign seq and garbles the audio of the
+	// device that answered. Only the answering device's SSRC goes through.
+	if !containsSsrc(m.peerSsrcs, ssrc) {
+		if ssrc != m.lastForeignSsrc {
+			m.lastForeignSsrc = ssrc
+			m.log.Debug("dropping packets from a foreign ssrc", "ssrc", ssrc, "peer_ssrcs", m.peerSsrcs)
+		}
+		m.mu.Unlock()
+		return
+	}
 	srtp := m.srtpSession
 	codec := m.codec
 	m.mu.Unlock()

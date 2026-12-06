@@ -10,19 +10,19 @@ export const useAcceptCall = (micId: string | null) =>
       const res = await acceptCall(vars.sid, vars.callId);
       try {
         const conn = await openCall(vars.sid, res.call.callId, micId);
-        registerOwnConnection(res.call.callId, conn);
+        registerOwnConnection(vars.sid, res.call.callId, conn);
       } catch (wrtcErr) {
         try {
           await endCall(vars.sid, res.call.callId);
         } catch {}
         throw wrtcErr;
       }
-      clearIncoming();
+      clearIncoming(vars.sid, vars.callId);
       return res.call.callId;
     },
-    onError: (e: Error) => {
+    onError: (e: Error, vars) => {
       if (e.message.includes("409")) {
-        clearIncoming();
+        clearIncoming(vars.sid, vars.callId);
         return;
       }
       toast.error(e.message);

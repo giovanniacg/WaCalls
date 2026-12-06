@@ -17,6 +17,10 @@ export const useCalls = create<State>(() => ({
   incoming: null,
 }));
 
+// The same call id can show up in two sessions (both ends served by this
+// instance), so a call is identified by session id plus call id.
+export const callKey = (sessionId: string, callId: string): string => `${sessionId}:${callId}`;
+
 let wired = false;
 export const ensureCallsWired = (): void => {
   if (wired) return;
@@ -27,40 +31,47 @@ export const ensureCallsWired = (): void => {
     } else if (ev.type === "call-status") {
       useCalls.setState((s) => ({
         calls: s.calls.map((c) =>
-          c.callId === ev.id
-            ? { ...c, sessionId: ev.sessionId, status: ev.status, peer: ev.peer, startedAt: ev.startedAt }
+          c.sessionId === ev.sessionId && c.callId === ev.id
+            ? { ...c, status: ev.status, peer: ev.peer, startedAt: ev.startedAt }
             : c,
         ),
       }));
     } else if (ev.type === "call-ended") {
       useCalls.setState((s) => {
-        const conn = s.ownConnections.get(ev.id);
+        const key = callKey(ev.sessionId, ev.id);
+        const conn = s.ownConnections.get(key);
         if (conn) conn.close();
         const next = new Map(s.ownConnections);
-        next.delete(ev.id);
+        next.delete(key);
+        const sameIncoming = s.incoming?.sessionId === ev.sessionId && s.incoming?.callId === ev.id;
         return {
-          calls: s.calls.filter((c) => c.callId !== ev.id),
+          calls: s.calls.filter((c) => !(c.sessionId === ev.sessionId && c.callId === ev.id)),
           ownConnections: next,
-          incoming: s.incoming?.callId === ev.id ? null : s.incoming,
+          incoming: sameIncoming ? null : s.incoming,
         };
       });
       void queryClient.invalidateQueries({ queryKey: queryKeys.history });
     } else if (ev.type === "incoming") {
       useCalls.setState({ incoming: { sessionId: ev.sessionId, callId: ev.id, peer: ev.peer, offeredAt: ev.offeredAt } });
     } else if (ev.type === "incoming-claimed") {
-      useCalls.setState((s) => (s.incoming?.callId === ev.id ? { incoming: null } : s));
+      useCalls.setState((s) =>
+        s.incoming?.sessionId === ev.sessionId && s.incoming?.callId === ev.id ? { incoming: null } : s,
+      );
     }
   });
 };
 
 export const isMine = (call: CallSummary): boolean => call.owner === getClientId();
 
-export const registerOwnConnection = (id: string, conn: OpenCall): void => {
+export const registerOwnConnection = (sessionId: string, callId: string, conn: OpenCall): void => {
   useCalls.setState((s) => {
     const next = new Map(s.ownConnections);
-    next.set(id, conn);
+    next.set(callKey(sessionId, callId), conn);
     return { ownConnections: next };
   });
 };
 
-export const clearIncoming = (): void => useCalls.setState({ incoming: null });
+export const clearIncoming = (sessionId: string, callId: string): void =>
+  useCalls.setState((s) =>
+    s.incoming?.sessionId === sessionId && s.incoming?.callId === callId ? { incoming: null } : s,
+  );
